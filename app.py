@@ -1,5 +1,6 @@
 import os, sqlite3, json, hmac, io
 from datetime import date, timedelta
+from PIL import Image
 import pandas as pd
 import streamlit as st
 
@@ -25,8 +26,24 @@ def db(sql,args=(),read=False):
         c.execute(sql,args)
 db('CREATE TABLE IF NOT EXISTS managers (name TEXT PRIMARY KEY)')
 db('CREATE TABLE IF NOT EXISTS audits (id INTEGER PRIMARY KEY, day TEXT, manager TEXT, client TEXT, kind TEXT, scores TEXT, score REAL, errors TEXT, comment TEXT, recommendation TEXT)')
+db('CREATE TABLE IF NOT EXISTS screenshots (id INTEGER PRIMARY KEY, audit_id INTEGER NOT NULL, name TEXT NOT NULL, data BLOB NOT NULL)')
+def prepare_images(files):
+    result=[]
+    if len(files)>10: raise ValueError('Максимум 10 скріншотів за одне завантаження.')
+    for f in files:
+        raw=f.getvalue()
+        if len(raw)>10*1024*1024: raise ValueError('Максимум 10 МБ на файл.')
+        with Image.open(io.BytesIO(raw)) as im:
+            if im.format not in ('PNG','JPEG','WEBP') or im.width*im.height>25000000: raise ValueError('Непідтримуване або надто велике зображення.')
+            im.verify()
+        result.append((f.name,raw))
+    return result
+
+def store_images(c,audit_id,images):
+    c.executemany('INSERT INTO screenshots(audit_id,name,data) VALUES (?,?,?)',[(audit_id,n,b) for n,b in images])
+
 st.markdown("""<style>.block-container{max-width:1250px;padding-top:2rem} [data-testid="stMetric"]{border:1px solid #8884;border-radius:12px;padding:16px} </style>""",unsafe_allow_html=True)
-st.title('LANA & LONA'); st.caption('SALES QUALITY CONTROL 2.0 • Внутрішній аудит')
+st.title('LANA & LONA'); st.caption('SALES QUALITY CONTROL 3.0 • Внутрішній аудит')
 if st.sidebar.button('Вийти'): st.session_state.authenticated=False; st.rerun()
 page=st.sidebar.radio('Розділи',['Аналітика','Нова перевірка','Історія','Критичні помилки','Менеджери'])
 ms=db('SELECT name FROM managers ORDER BY name',read=True).name.tolist()
@@ -79,8 +96,18 @@ elif page=='Нова перевірка':
     errors=st.multiselect('Критичні помилки',ERRORS,key=f'e{version}')
     if errors: st.warning('Є критичні помилки — зафіксуйте обставини та рекомендації.')
     comment=st.text_area('Опис помилок',key=f'c{version}'); recommendation=st.text_area('Рекомендації',key=f'r{version}')
-    if st.button('Зберегти перевірку',type='primary',disabled=not(client.strip() and valid and '—' not in scores and (not errors or (comment.strip() and recommendation.strip())))):
-        db('INSERT INTO audits(day,manager,client,kind,scores,score,errors,comment,recommendation) VALUES (?,?,?,?,?,?,?,?,?)',(str(day),manager,client.strip(),kind,json.dumps(scores,ensure_ascii=False),score,json.dumps(errors,ensure_ascii=False),comment,recommendation))
+    st.subheader('Скріншоти переписки')
+    uploads=st.file_uploader('Додайте скріншоти (необов’язково)',type=['png','jpg','jpeg','webp'],accept_multiple_files=True,key=f'uploads{version}')
+    images=[]; image_ok=True
+    try:
+        images=prepare_images(uploads)
+        for n,b in images: st.image(b,caption=n,width=300)
+    except Exception as e:
+        image_ok=False; st.error(f'Не вдалося прочитати зображення: {e}')
+    if st.button('Зберегти перевірку',type='primary',disabled=not(image_ok and client.strip() and valid and '—' not in scores and (not errors or (comment.strip() and recommendation.strip())))):
+        with sqlite3.connect(path,timeout=15) as c:
+            cursor=c.execute('INSERT INTO audits(day,manager,client,kind,scores,score,errors,comment,recommendation) VALUES (?,?,?,?,?,?,?,?,?)',(str(day),manager,client.strip(),kind,json.dumps(scores,ensure_ascii=False),score,json.dumps(errors,ensure_ascii=False),comment,recommendation))
+            store_images(c,cursor.lastrowid,images)
         st.session_state.form_version=version+1; st.session_state.saved=True; st.rerun()
     if st.session_state.pop('saved',False): st.success('Перевірку збережено. Можна починати наступну перевірку.')
 else:
@@ -129,8 +156,28 @@ else:
         for _,r in df.iterrows():
             with st.expander(f"{r.day} | {r.manager} | {r.client} | {r.score:g}% | {r.error_count} крит. помилок"):
                 st.write(r.kind); st.write(dict(zip(CRITERIA,json.loads(r.scores)))); st.write('Помилки: '+(', '.join(r.error_list) or 'Немає')); st.write('Опис: '+r.comment); st.write('Рекомендації: '+r.recommendation)
+                st.markdown('**Скріншоти переписки**')
+                with sqlite3.connect(path) as c:
+                    pictures=c.execute('SELECT id,name,data FROM screenshots WHERE audit_id=? ORDER BY id',(int(r.id),)).fetchall()
+                if not pictures: st.caption('Скріншотів немає.')
+                for sid,name,raw in pictures:
+                    st.image(raw,caption=name,width=450)
+                    st.download_button('Завантажити скріншот',raw,file_name=name,mime='application/octet-stream',key=f'download_image{sid}')
+                    if st.checkbox('Підтвердити видалення скріншота',key=f'confirm_image{sid}') and st.button('Видалити скріншот',key=f'delete_image{sid}'):
+                        db('DELETE FROM screenshots WHERE id=?',(sid,)); st.rerun()
+                more=st.file_uploader('Додати скріншоти до перевірки',type=['png','jpg','jpeg','webp'],accept_multiple_files=True,key=f'more{r.id}_{st.session_state.get(f"image_version{r.id}",0)}')
+                if st.button('Зберегти додані скріншоти',key=f'add_images{r.id}',disabled=not more):
+                    try:
+                        prepared=prepare_images(more)
+                        with sqlite3.connect(path,timeout=15) as c: store_images(c,int(r.id),prepared)
+                        st.session_state[f'image_version{r.id}']=st.session_state.get(f'image_version{r.id}',0)+1
+                        st.rerun()
+                    except Exception as e: st.error(f'Не вдалося зберегти: {e}')
                 if st.checkbox('Підтвердити видалення',key=f'confirm{r.id}') and st.button('Видалити',key=f'del{r.id}'):
-                    db('DELETE FROM audits WHERE id=?',(int(r.id),)); st.rerun()
+                    with sqlite3.connect(path,timeout=15) as c:
+                        c.execute('DELETE FROM screenshots WHERE audit_id=?',(int(r.id),))
+                        c.execute('DELETE FROM audits WHERE id=?',(int(r.id),))
+                    st.rerun()
     export=df[['day','manager','client','kind','score','comment','recommendation']].copy(); export.columns=['Дата','Менеджер','ID клієнта','Тип','Оцінка %','Опис','Рекомендації']; export['Критичні помилки']=df.error_list.map(lambda x:'; '.join(x))
     for i,c in enumerate(CRITERIA): export[c]=df.scores.map(lambda x:json.loads(x)[i])
     buf=io.BytesIO()
