@@ -1,218 +1,147 @@
-# calculator.py
-import tkinter as tk
-from tkinter import ttk, messagebox
-import requests
+import os, sqlite3, json, hmac, io
+from datetime import date, timedelta
+import pandas as pd
+import streamlit as st
 
-GOLD_PRICE=4600
-WORK_VYSHYVANKA=3100
-WORK_INDIVIDUAL=3000
-WORK_RING=6100
-PACKAGING=3000
-ENGRAVING=1500
-
-def get_usd_rate():
-    try:
-        data=requests.get("https://bank.gov.ua/NBUStatService/v1/statdirectory/exchange?json",timeout=5).json()
-        for c in data:
-            if c["cc"]=="USD":
-                return float(c["rate"])
-    except:
-        pass
-    return 42.0
-
-def to_float(v):
-    return float(v.replace(",",".").strip())
-
-def calculate():
-    try:
-        size=to_float(entry_size.get())
-        width=to_float(entry_width.get())
-        thickness=to_float(entry_thickness.get())
-        delivery=to_float(entry_delivery.get()) if entry_delivery.get().strip() else 0
-
-        w=width/10
-        t=thickness/10
-        length=((size*3.14)/10)+(width/10)*3
-        weight=length*w*t*13
-
-        gold_cost=weight*GOLD_PRICE
-
-        if design_var.get()=="Вишиванка":
-            work_per_gram=WORK_VYSHYVANKA
-        elif design_var.get()=="Індивідуальний":
-            work_per_gram=WORK_INDIVIDUAL
-        else:
-            work_per_gram=WORK_RING
-
-        work_cost=weight*work_per_gram
-
-        disc={"0":0,"7":0.07,"10":0.10,"15":0.15,"20":0.20}[discount_var.get()]
-        discount=work_cost*disc
-        work_after=work_cost-discount
-
-        engraving=ENGRAVING if engraving_var.get() else 0
-        usd=get_usd_rate()
-        coating=float(coating_var.get())*usd
-
-        total=gold_cost+work_after+PACKAGING+engraving+coating+delivery
-
-        result.config(text=f"""Курс USD: {usd:.2f} грн
-        
-        
-
-        result.config()
-        
-Вага виробу (585): {weight:.2f} г
-
-Золото:
-{gold_cost:,.2f} грн
-
-Робота:
-{work_cost:,.2f} грн
-
-Знижка:
--{discount:,.2f} грн
-
-Упаковка:
-{PACKAGING:,.2f} грн
-
-Гравіювання:
-{engraving:,.2f} грн
-
-Покриття:
-{coating:,.2f} грн
-
-Доставка:
-{delivery:,.2f} грн
-
-=====================
-ДО СПЛАТИ:
-{total:,.2f} грн
-""")
-
-        product = design_var.get()
-
-        if product == "Каблучка":
-            title = "Індивідуальна каблучка"
-        else:
-            title = f"Індивідуальна модель обручок «{product}»"
-
-        preview.delete("1.0", tk.END)
-
-        preview.insert(tk.END, f"""{title} ⚜️
-
-Біле родоване золото 585 проби 💍
-
-Ширина: {width} мм
-Покриття: {coating_var.get()}$
-
-Середня вага виробу:
-{weight:.2f} г
-
-Середня вартість виробу:
-{total:,.0f} грн 💎
-""")
-
-    except Exception as e:
-        messagebox.showerror("Помилка", str(e))
-
-
-
-
-root=tk.Tk()
-root.title("Калькулятор")
-root.geometry("540x900")
-
-tk.Label(root,text="Розмір (мм)").pack()
-entry_size=tk.Entry(root); entry_size.pack()
-
-tk.Label(root,text="Ширина (мм)").pack()
-entry_width=tk.Entry(root); entry_width.pack()
-
-tk.Label(root,text="Товщина (мм)").pack()
-entry_thickness=tk.Entry(root); entry_thickness.pack()
-
-tk.Label(root,text="Доставка (грн)").pack()
-entry_delivery=tk.Entry(root); entry_delivery.pack()
-
-tk.Label(root, text="Дизайн").pack(pady=(10, 0))
-
-design_var = tk.StringVar()
-design_box = ttk.Combobox(
-    root,
-    textvariable=design_var,
-    state="readonly",
-    values=[
-        "Вишиванка",
-        "Індивідуальний",
-        "Каблучка"
-    ]
-)
-design_box.current(0)
-design_box.pack(fill="x", padx=20)
-
-tk.Label(root, text="Знижка").pack(pady=(10, 0))
-
-discount_var = tk.StringVar()
-discount_box = ttk.Combobox(
-    root,
-    textvariable=discount_var,
-    state="readonly",
-    values=[
-        "0",
-        "7",
-        "10",
-        "15",
-        "20"
-    ]
-)
-discount_box.current(0)
-discount_box.pack(fill="x", padx=20)
-
-tk.Label(root, text="Покриття").pack(pady=(10, 0))
-
-coating_var = tk.StringVar()
-coating_box = ttk.Combobox(
-    root,
-    textvariable=coating_var,
-    state="readonly",
-    values=[
-        "0",
-        "50",
-        "100",
-        "200"
-    ]
-)
-coating_box.current(0)
-coating_box.pack(fill="x", padx=20)
-
-engraving_var = tk.BooleanVar()
-
-ttk.Checkbutton(
-    root,
-    text="Гравіювання (+1500 грн)",
-    variable=engraving_var
-).pack(pady=10)
-
-preview = tk.Text(
-    root,
-    height=12,
-    width=60,
-    font=("Arial", 11)
-)
-#preview.pack(padx=15, pady=10)
-
-tk.Label(root, text="📊 Технічний розрахунок", font=("Arial", 12, "bold")).pack()
-
-result = tk.Text(root, height=14, width=60, font=("Arial", 11))
-result.pack(padx=15, pady=5)
-
-
-tk.Button(root,text="РОЗРАХУВАТИ",command=calculate,bg="#d4af37").pack(pady=10)
-result=tk.Label(root,justify="left",font=("Arial",11))
-result.pack()
-
-root.mainloop()
-
-
-
+st.set_page_config(page_title='LANA & LONA | Sales Quality', page_icon='💎', layout='wide')
+CRITERIA = ['Швидкість відповіді','Грамотність та стиль','Персоналізація','Виявлення потреб','Презентація продукту','Експертність','Робота із запереченнями','Ініціативність','Наступний крок','Повторна комунікація']
+ERRORS = ['Клієнт без відповіді','Неправильна ціна або інформація','Проігноровано готовність замовити','Некоректна комунікація','Не виконано обіцянку','Не здійснено повторний контакт','Помилка в CRM']
+TYPES = ['Новий запит','Активний клієнт','Потенційний клієнт','Втрачений клієнт','Оформлене замовлення','Повторна комунікація']
+password = os.getenv('APP_PASSWORD','')
+if not password:
+    st.error('Задайте змінну середовища APP_PASSWORD перед запуском.'); st.stop()
+if not st.session_state.get('authenticated'):
+    with st.form('login'):
+        st.title('LANA & LONA'); p = st.text_input('Пароль',type='password'); login=st.form_submit_button('Увійти')
+    if login:
+        if hmac.compare_digest(p.encode(),password.encode()): st.session_state.authenticated=True; st.rerun()
+        else: st.error('Невірний пароль')
+    st.stop()
+path=os.getenv('DB_PATH','quality.db')
+os.makedirs(os.path.dirname(os.path.abspath(path)),exist_ok=True)
+def db(sql,args=(),read=False):
+    with sqlite3.connect(path,timeout=15) as c:
+        if read: return pd.read_sql_query(sql,c,params=args)
+        c.execute(sql,args)
+db('CREATE TABLE IF NOT EXISTS managers (name TEXT PRIMARY KEY)')
+db('CREATE TABLE IF NOT EXISTS audits (id INTEGER PRIMARY KEY, day TEXT, manager TEXT, client TEXT, kind TEXT, scores TEXT, score REAL, errors TEXT, comment TEXT, recommendation TEXT)')
+st.markdown("""<style>.block-container{max-width:1250px;padding-top:2rem} [data-testid="stMetric"]{border:1px solid #8884;border-radius:12px;padding:16px} </style>""",unsafe_allow_html=True)
+st.title('LANA & LONA'); st.caption('SALES QUALITY CONTROL 2.0 • Внутрішній аудит')
+if st.sidebar.button('Вийти'): st.session_state.authenticated=False; st.rerun()
+page=st.sidebar.radio('Розділи',['Аналітика','Нова перевірка','Історія','Критичні помилки','Менеджери'])
+ms=db('SELECT name FROM managers ORDER BY name',read=True).name.tolist()
+GUIDES=['Дотримання погодженого часу відповіді у робочі години.','Грамотність, ввічливість, професійний тон.','Врахування імені та контексту, без шаблонних відповідей.','З’ясування побажань, термінів, параметрів виробу.','Пояснення цінності, гарантії, матеріалів та переваг.','Коректність ціни, термінів та характеристик.','Відповідь на сумніви без тиску на клієнта.','Менеджер веде діалог, а не лише відповідає.','Погоджено консультацію, прорахунок або іншу дію.','Повторний контакт у погоджений термін, якщо він настав.']
+def status(v):
+    return '🟢 Якісно' if v>=85 else '🔵 Задовільно' if v>=70 else '🔴 Потребує покращення'
+def add_manager(name):
+    with sqlite3.connect(path,timeout=15) as c:
+        c.execute('BEGIN IMMEDIATE')
+        if c.execute('SELECT COUNT(*) FROM managers').fetchone()[0]>=6: return False
+        if c.execute('SELECT 1 FROM managers WHERE lower(name)=lower(?)',(name,)).fetchone(): return False
+        c.execute('INSERT INTO managers VALUES (?)',(name,)); return True
+if page=='Менеджери':
+    st.header('Менеджери')
+    st.metric('Менеджерів у команді',f'{len(ms)} / 6')
+    with st.form('add'):
+        name=st.text_input('Ім’я менеджера'); add=st.form_submit_button('Додати',disabled=len(ms)>=6)
+    if add:
+        if name.strip() and add_manager(name.strip()): st.rerun()
+        else: st.warning('Вкажіть унікальне ім’я. Максимум 6 менеджерів.')
+    for m in ms:
+        count=int(db('SELECT COUNT(*) AS n FROM audits WHERE manager=?',(m,),True).iloc[0,0])
+        with st.expander(f'{m} · {count} перевірок'):
+            new=st.text_input('Змінити ім’я',value=m,key='rename'+m)
+            if st.button('Зберегти ім’я',key='save'+m):
+                new=new.strip()
+                if not new or (new!=m and new.casefold() in [x.casefold() for x in ms]): st.error('Ім’я порожнє або вже існує.')
+                else:
+                    with sqlite3.connect(path) as c:
+                        c.execute('UPDATE managers SET name=? WHERE name=?',(new,m)); c.execute('UPDATE audits SET manager=? WHERE manager=?',(new,m))
+                    st.rerun()
+            if count==0 and st.button('Видалити менеджера без перевірок',key='remove'+m):
+                db('DELETE FROM managers WHERE name=? AND NOT EXISTS (SELECT 1 FROM audits WHERE manager=?)',(m,m)); st.rerun()
+elif page=='Нова перевірка':
+    st.header('Нова перевірка')
+    if not ms: st.info('Спочатку додайте менеджера у відповідному розділі.'); st.stop()
+    version=st.session_state.get('form_version',0)
+    a,b=st.columns(2)
+    manager=a.selectbox('Менеджер',ms); day=b.date_input('Дата перевірки',date.today()); client=a.text_input('ID клієнта в CRM',key=f'client{version}'); kind=b.selectbox('Тип переписки',TYPES)
+    st.caption('0 — не виконано; 5 — частково; 10 — повністю. Н/З — не застосовується.')
+    version=st.session_state.get('form_version',0)
+    scores=[]
+    for i,c in enumerate(CRITERIA):
+        scores.append(st.selectbox(f'{i+1}. {c}',['—','Н/З']+list(range(11)),key=f's{version}_{i}',help=GUIDES[i]))
+    valid=[x for x in scores if isinstance(x,int)]
+    score=round(sum(valid)/len(valid)*10,1) if valid else 0
+    st.metric('Загальна оцінка',f'{score:g}%' if valid else '—')
+    if valid: st.write(status(score)); st.progress(score/100)
+    st.caption(f'Оцінено {sum(x!="—" for x in scores)} з 10 критеріїв. Н/З не впливає на бал.')
+    errors=st.multiselect('Критичні помилки',ERRORS,key=f'e{version}')
+    if errors: st.warning('Є критичні помилки — зафіксуйте обставини та рекомендації.')
+    comment=st.text_area('Опис помилок',key=f'c{version}'); recommendation=st.text_area('Рекомендації',key=f'r{version}')
+    if st.button('Зберегти перевірку',type='primary',disabled=not(client.strip() and valid and '—' not in scores and (not errors or (comment.strip() and recommendation.strip())))):
+        db('INSERT INTO audits(day,manager,client,kind,scores,score,errors,comment,recommendation) VALUES (?,?,?,?,?,?,?,?,?)',(str(day),manager,client.strip(),kind,json.dumps(scores,ensure_ascii=False),score,json.dumps(errors,ensure_ascii=False),comment,recommendation))
+        st.session_state.form_version=version+1; st.session_state.saved=True; st.rerun()
+    if st.session_state.pop('saved',False): st.success('Перевірку збережено. Можна починати наступну перевірку.')
+else:
+    st.header(page)
+    period=st.radio('Період',['Сьогодні','7 днів','Поточний місяць','Увесь час','Свій період'],index=2,horizontal=True)
+    default_start={'Сьогодні':date.today(),'7 днів':date.today()-timedelta(days=6),'Поточний місяць':date.today().replace(day=1),'Увесь час':date(2000,1,1),'Свій період':date.today().replace(day=1)}[period]
+    a,b,c=st.columns(3); start=a.date_input('Від',default_start,key='start'+period,disabled=period!='Свій період'); end=b.date_input('До',date.today(),key='end'+period,disabled=period!='Свій період'); chosen=c.multiselect('Менеджери',ms)
+    if start>end: st.error('Некоректний період'); st.stop()
+    df=db('SELECT * FROM audits WHERE day BETWEEN ? AND ? ORDER BY day DESC,id DESC',(str(start),str(end)),True)
+    if chosen: df=df[df.manager.isin(chosen)]
+    if df.empty: st.info('За цей період перевірок немає.'); st.stop()
+    df['error_list']=df.errors.map(json.loads); df['error_count']=df.error_list.map(len)
+    df['has_error']=df.error_count.gt(0)
+    if page=='Аналітика':
+        a,b,c,d=st.columns(4); a.metric('Перевірено',len(df)); b.metric('Середня оцінка',f'{df.score.mean():.1f}%'); c.metric('Критичних помилок',int(df.error_count.sum())); d.metric('Переписки з критичними помилками',f'{df.has_error.mean()*100:.1f}%')
+        summary=df.groupby('manager').agg(Перевірок=('id','count'),Оцінка=('score','mean'),Помилок=('error_count','sum')).round(1)
+        st.subheader('Результати менеджерів')
+        summary['Частка з критичними, %']=df.groupby('manager').has_error.mean().mul(100).round(1)
+        summary=summary.reindex(chosen or ms)
+        summary['Перевірок']=summary['Перевірок'].fillna(0).astype(int)
+        summary['Статус']=summary['Оцінка'].map(lambda x:status(x) if pd.notna(x) else 'Немає перевірок')
+        st.dataframe(summary,use_container_width=True); st.bar_chart(summary['Оцінка'].dropna())
+        st.subheader('Щоденний контроль')
+        target=st.number_input('План перевірок на менеджера за день',1,30,3)
+        today=db('SELECT manager,COUNT(*) AS n FROM audits WHERE day=? GROUP BY manager',(str(date.today()),),True).set_index('manager').n
+        for m in chosen or ms:
+            n=int(today.get(m,0)); st.write(f'{m}: {n} / {target}'); st.progress(min(n/target,1))
+        st.subheader('Індивідуальний профіль')
+        person=st.selectbox('Менеджер для детального аналізу',chosen or ms)
+        individual=df[df.manager==person]
+        if not individual.empty:
+            st.line_chart(individual.groupby('day').score.mean().sort_index())
+            values=pd.DataFrame(individual.scores.map(json.loads).tolist(),columns=CRITERIA).apply(pd.to_numeric,errors='coerce')
+            profile=pd.DataFrame({'Оцінка %':values.mean()*10,'Оцінено переписок':values.count()}).round(1)
+            st.dataframe(profile,use_container_width=True)
+            st.write('Останні рекомендації')
+            for _,r in individual[individual.recommendation.str.strip().ne('')].head(10).iterrows(): st.write(f'{r.day}: {r.recommendation}')
+        else: st.info('Немає перевірок цього менеджера за період.')
+        st.subheader('Динаміка оцінок'); st.line_chart(df.pivot_table(index='day',columns='manager',values='score',aggfunc='mean').sort_index())
+        st.subheader('Оцінки за критеріями'); details=pd.DataFrame(df.scores.map(json.loads).tolist(),columns=CRITERIA).apply(pd.to_numeric,errors='coerce'); st.bar_chart(details.mean().dropna()*10,horizontal=True)
+        st.subheader('Найпоширеніші критичні помилки'); st.bar_chart(pd.Series({e:sum(e in x for x in df.error_list) for e in ERRORS}),horizontal=True)
+    else:
+        if page=='Критичні помилки': df=df[df.has_error]
+        query=st.text_input('Пошук за ID клієнта')
+        if query: df=df[df.client.str.contains(query,case=False,regex=False)]
+        for _,r in df.iterrows():
+            with st.expander(f"{r.day} | {r.manager} | {r.client} | {r.score:g}% | {r.error_count} крит. помилок"):
+                st.write(r.kind); st.write(dict(zip(CRITERIA,json.loads(r.scores)))); st.write('Помилки: '+(', '.join(r.error_list) or 'Немає')); st.write('Опис: '+r.comment); st.write('Рекомендації: '+r.recommendation)
+                if st.checkbox('Підтвердити видалення',key=f'confirm{r.id}') and st.button('Видалити',key=f'del{r.id}'):
+                    db('DELETE FROM audits WHERE id=?',(int(r.id),)); st.rerun()
+    export=df[['day','manager','client','kind','score','comment','recommendation']].copy(); export.columns=['Дата','Менеджер','ID клієнта','Тип','Оцінка %','Опис','Рекомендації']; export['Критичні помилки']=df.error_list.map(lambda x:'; '.join(x))
+    for i,c in enumerate(CRITERIA): export[c]=df.scores.map(lambda x:json.loads(x)[i])
+    buf=io.BytesIO()
+    with pd.ExcelWriter(buf,engine='openpyxl') as writer:
+        export.to_excel(writer,index=False,sheet_name='Перевірки')
+        if not df.empty:
+            df.groupby('manager').agg(Перевірок=('id','count'),Оцінка=('score','mean'),Критичних=('error_count','sum')).round(1).to_excel(writer,sheet_name='Менеджери')
+        for sheet in writer.sheets.values():
+          sheet.freeze_panes='A2'
+          sheet.auto_filter.ref=sheet.dimensions
+          for row in sheet.iter_rows():
+            for cell in row:
+                if cell.data_type=='f': cell.data_type='s'
+    st.download_button('Експорт в Excel',buf.getvalue(),'sales_quality.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
