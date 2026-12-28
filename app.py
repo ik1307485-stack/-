@@ -1,156 +1,128 @@
-import os, sqlite3, hmac, io, calendar, zipfile, csv
+import os, sqlite3, hmac, io, zipfile, calendar
 from datetime import date, timedelta
-from PIL import Image
-import streamlit as st
 import pandas as pd
+import streamlit as st
 
-st.set_page_config(page_title='LANA & LONA | Sales Quality',page_icon='💎',layout='wide')
+st.set_page_config(page_title='LANA & LONA | Quality',page_icon='💎',layout='wide')
 password=os.getenv('APP_PASSWORD','')
-if not password:
-    st.error('Встановіть APP_PASSWORD у змінних середовища.'); st.stop()
+if not password: st.error('Встановіть APP_PASSWORD.'); st.stop()
 if not st.session_state.get('authenticated'):
     with st.form('login'):
-        st.title('LANA & LONA'); p=st.text_input('Пароль',type='password')
-        if st.form_submit_button('Увійти'):
-            if hmac.compare_digest(p.encode(),password.encode()): st.session_state.authenticated=True; st.rerun()
-            else: st.error('Невірний пароль')
+        st.title('LANA & LONA'); p=st.text_input('Пароль',type='password'); ok=st.form_submit_button('Увійти')
+    if ok:
+        if hmac.compare_digest(p.encode(),password.encode()): st.session_state.authenticated=True; st.rerun()
+        else: st.error('Невірний пароль')
     st.stop()
 path=os.getenv('DB_PATH','quality.db'); os.makedirs(os.path.dirname(os.path.abspath(path)),exist_ok=True)
-def connect():
-    c=sqlite3.connect(path,timeout=15); c.execute('PRAGMA foreign_keys=ON'); return c
-def run(sql,args=()):
-    with connect() as c: c.execute(sql,args)
-def read(sql,args=()):
-    with connect() as c: return pd.read_sql_query(sql,c,params=args)
-with connect() as c:
-    c.executescript('''CREATE TABLE IF NOT EXISTS managers(name TEXT PRIMARY KEY);
-    CREATE TABLE IF NOT EXISTS reports_v4(id INTEGER PRIMARY KEY,title TEXT NOT NULL,start TEXT NOT NULL,end TEXT NOT NULL,notes TEXT DEFAULT '',CHECK(start<=end));
-    CREATE TABLE IF NOT EXISTS errors_v4(id INTEGER PRIMARY KEY,report_id INTEGER NOT NULL REFERENCES reports_v4(id) ON DELETE CASCADE,day TEXT NOT NULL,manager TEXT NOT NULL,severity TEXT NOT NULL,title TEXT NOT NULL,description TEXT NOT NULL,recommendation TEXT DEFAULT '',client TEXT DEFAULT '');
-    CREATE TABLE IF NOT EXISTS images_v4(id INTEGER PRIMARY KEY,error_id INTEGER NOT NULL REFERENCES errors_v4(id) ON DELETE CASCADE,name TEXT NOT NULL,data BLOB NOT NULL);''')
-LEVELS=['Важкі','Середні','Незначні']; ICONS=['🔴','🟠','⚪']; labels=dict(zip(LEVELS,ICONS))
-def images(files):
-    if len(files)>10: raise ValueError('Максимум 10 файлів')
-    out=[]
-    for f in files:
-        b=f.getvalue()
-        if len(b)>10*1024*1024: raise ValueError('Максимум 10 МБ на файл')
-        with Image.open(io.BytesIO(b)) as im:
-            if im.format not in ('PNG','JPEG','WEBP') or im.width*im.height>25000000: raise ValueError('Некоректне зображення')
-            im.verify()
-        out.append((f.name,b))
-    return out
-def save_images(c,eid,files):
-    c.executemany('INSERT INTO images_v4(error_id,name,data) VALUES(?,?,?)',[(eid,n,b) for n,b in files])
-def get_errors(rid): return read('SELECT * FROM errors_v4 WHERE report_id=? ORDER BY day DESC,id DESC',(rid,))
-def metrics(df):
-    cols=st.columns(4); cols[0].metric('Всього помилок',len(df))
-    for col,l in zip(cols[1:],LEVELS): col.metric(labels[l]+' '+l,int((df.severity==l).sum()))
-def summary(df):
-    if df.empty: st.info('Помилок поки немає.'); return
-    t=pd.crosstab(df.manager,df.severity).reindex(columns=LEVELS,fill_value=0); t['Всього']=t.sum(axis=1); st.dataframe(t,use_container_width=True)
-def export_zip(df,report):
-    b=io.BytesIO()
-    with zipfile.ZipFile(b,'w',zipfile.ZIP_DEFLATED) as z:
-        z.writestr('report.txt',f'{report.title}\n{report.start} — {report.end}\n{report.notes}')
-        safe=df.drop(columns=['report_id']).copy()
-        for col in safe.select_dtypes(include='object'):
-            safe[col]=safe[col].map(lambda v: "'"+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v)
-        z.writestr('errors.csv',safe.to_csv(index=False).encode('utf-8-sig'))
-        with connect() as c:
-            for eid in df.id:
-                for sid,n,data in c.execute('SELECT id,name,data FROM images_v4 WHERE error_id=?',(int(eid),)):
-                    z.writestr(f'error_{eid}/{sid}_{os.path.basename(n)}',data)
-    return b.getvalue()
-st.markdown('''<style>.block-container{max-width:1200px;padding-top:2rem}[data-testid="stMetric"]{border:1px solid #8884;border-radius:12px;padding:16px}</style>''',unsafe_allow_html=True)
-st.title('LANA & LONA'); st.caption('SALES QUALITY CONTROL 4.0 • Звітність команди')
+def db(sql,args=(),read=False):
+    with sqlite3.connect(path,timeout=20) as c:
+        if read: return pd.read_sql_query(sql,c,params=args)
+        c.execute(sql,args)
+db('CREATE TABLE IF NOT EXISTS managers(name TEXT PRIMARY KEY)')
+db('CREATE TABLE IF NOT EXISTS quality_documents_v5(id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, title TEXT NOT NULL, severity TEXT NOT NULL, manager TEXT, filename TEXT NOT NULL, data BLOB NOT NULL)')
+levels=['Важка','Середня','Незначна','Не класифіковано']; icons=['🔴','🟠','⚪','📂']; labels=dict(zip(levels,icons))
+ms=db('SELECT name FROM managers ORDER BY name',read=True).name.tolist(); choices=['Без прив’язки']+ms
+st.markdown('<style>.block-container{max-width:1200px;padding-top:2rem}[data-testid="stMetric"]{border:1px solid #8884;border-radius:12px;padding:16px}</style>',unsafe_allow_html=True)
+st.title('LANA & LONA'); st.caption('SALES QUALITY MANAGEMENT • 5.0')
+page=st.sidebar.radio('Розділи',['Загальна статистика','Управлінський контроль','База помилок','Звітність','Менеджери'])
 if st.sidebar.button('Вийти'): st.session_state.authenticated=False; st.rerun()
-page=st.sidebar.radio('Розділи',['Головна','Звіти / архів','Додати помилку','Аналітика','Менеджери'])
-ms=read('SELECT name FROM managers ORDER BY name').name.tolist(); reports=read('SELECT * FROM reports_v4 ORDER BY start DESC,id DESC')
-def choose_report(key):
-    if reports.empty: st.info('Спочатку створіть звіт у розділі «Звіти / архів».'); st.stop()
-    lookup={int(r.id):r for r in reports.itertuples()}
-    rid=st.selectbox('Звіт',list(lookup),format_func=lambda i:f'{lookup[i].title} | {lookup[i].start} — {lookup[i].end}',key=key)
-    return lookup[rid]
-if page=='Менеджери':
-    st.header('Менеджери')
+
+def period():
+    today=date.today(); month=st.date_input('Місяць (оберіть будь-який день)',today); first=month.replace(day=1); last=month.replace(day=calendar.monthrange(month.year,month.month)[1]); mode=st.radio('Період',['Місяць','1–15 число','16–кінець місяця','Останні 14 днів','Довільний'],horizontal=True)
+    a,b=first,last
+    if mode=='1–15 число': b=first.replace(day=15)
+    elif mode=='16–кінець місяця': a=first.replace(day=16)
+    elif mode=='Останні 14 днів': a,b=today-timedelta(days=13),today
+    elif mode=='Довільний': a=st.date_input('Від',first); b=st.date_input('До',today)
+    if a>b: st.error('Некоректний період'); st.stop()
+    return a,b
+
+def records(a=None,b=None):
+    sql='SELECT id,day,title,severity,manager,filename FROM quality_documents_v5'; args=()
+    if a is not None: sql+=' WHERE day BETWEEN ? AND ?'; args=(str(a),str(b))
+    return db(sql+' ORDER BY day DESC,id DESC',args,True)
+
+def stats(df):
+    cols=st.columns(5); cols[0].metric('Усього файлів',len(df))
+    for i,s in enumerate(levels): cols[i+1].metric(labels[s]+' '+s,int(df.severity.eq(s).sum()))
+    if not df.empty:
+        st.bar_chart(df.severity.value_counts().reindex(levels,fill_value=0))
+        d=df.copy(); d['Період']=d.day.map(lambda x:x[:7]+(' / 01–15' if int(x[8:10])<=15 else ' / 16–кінець')); st.subheader('Динаміка за півмісяцями'); st.bar_chart(pd.crosstab(d['Період'],d.severity).reindex(columns=levels,fill_value=0))
+        if d.manager.notna().any():
+            st.subheader('По менеджерах'); st.dataframe(pd.crosstab(d.manager.fillna('Без прив’язки'),d.severity).reindex(columns=levels,fill_value=0),use_container_width=True)
+
+def blob(i): return db('SELECT data FROM quality_documents_v5 WHERE id=?',(int(i),),True).iloc[0,0]
+def preview(name,raw):
+    ext=name.rsplit('.',1)[-1].lower()
+    try:
+        if ext in ['png','jpg','jpeg','webp']: st.image(raw)
+        elif ext=='pdf':
+            import fitz
+            with fitz.open(stream=raw,filetype='pdf') as doc:
+                st.caption(f'Сторінок: {len(doc)}'); p=st.number_input('Сторінка PDF',1,max(1,len(doc)),1,key='pdf_'+str(st.session_state.get('preview_id'))); st.image(doc[p-1].get_pixmap(matrix=fitz.Matrix(1.5,1.5)).tobytes('png'))
+        elif ext=='txt': st.text(raw.decode('utf-8-sig',errors='replace'))
+        elif ext=='docx':
+            from docx import Document
+            doc=Document(io.BytesIO(raw)); st.caption('Текстовий перегляд; оригінальне оформлення та зображення — у файлі для завантаження.'); st.text('\n'.join(p.text for p in doc.paragraphs))
+    except Exception as e: st.warning('Перегляд недоступний. Завантажте оригінал.')
+
+def listing(df,edit=True):
+    if df.empty: st.info('Немає документів.'); return
+    for s in levels:
+        group=df[df.severity==s]; st.subheader(f'{labels[s]} {s} · {len(group)}')
+        for r in group.itertuples():
+            with st.container(border=True):
+                st.write(f'**{r.title}**'); st.caption(f'{r.day} · {r.filename} · {r.manager or "Без прив’язки"}')
+                if st.button('Відкрити / закрити',key=f'open{r.id}'): st.session_state.preview_id=None if st.session_state.get('preview_id')==r.id else r.id
+                if st.session_state.get('preview_id')==r.id:
+                    raw=blob(r.id); preview(r.filename,raw); st.download_button('Завантажити оригінал',raw,r.filename,key=f'dl{r.id}')
+                    if edit:
+                        with st.form(f'edit{r.id}'):
+                            title=st.text_input('Назва',r.title); day=st.date_input('Дата',date.fromisoformat(r.day)); sev=st.selectbox('Категорія',levels,index=levels.index(r.severity)); m=st.selectbox('Менеджер',choices,index=choices.index(r.manager) if r.manager in choices else 0); save=st.form_submit_button('Зберегти зміни')
+                        if save: db('UPDATE quality_documents_v5 SET title=?,day=?,severity=?,manager=? WHERE id=?',(title.strip() or r.filename,str(day),sev,None if m==choices[0] else m,r.id)); st.rerun()
+                        if st.checkbox('Підтверджую видалення',key=f'confirm{r.id}') and st.button('Видалити файл',key=f'del{r.id}'): db('DELETE FROM quality_documents_v5 WHERE id=?',(r.id,)); st.session_state.preview_id=None; st.rerun()
+
+if page=='Управлінський контроль':
+    st.header('Додати готовий документ'); st.caption('Один файл = одна помилка. Менеджер та назва необов’язкові.')
+    if st.session_state.pop('saved',False): st.success('Документи збережено.')
+    with st.form('upload'+str(st.session_state.get('version',0))):
+        files=st.file_uploader('Файли',type=['pdf','docx','txt','png','jpg','jpeg','webp'],accept_multiple_files=True); title=st.text_input('Назва (для одного файлу)'); day=st.date_input('Дата',date.today()); sev=st.radio('Категорія',levels,index=3,format_func=lambda x:labels[x]+' '+x); m=st.selectbox('Менеджер (необов’язково)',choices); save=st.form_submit_button('Зберегти',type='primary')
+    if save:
+        if not files: st.error('Додайте файл.')
+        elif any(f.size>25*1024*1024 or f.size==0 for f in files) or sum(f.size for f in files)>100*1024*1024: st.error('Максимум 25 МБ на файл та 100 МБ за раз; порожні файли не дозволені.')
+        else:
+            with sqlite3.connect(path,timeout=20) as c:
+                c.executemany('INSERT INTO quality_documents_v5(day,title,severity,manager,filename,data) VALUES(?,?,?,?,?,?)',[(str(day),title.strip() if len(files)==1 and title.strip() else f.name,sev,None if m==choices[0] else m,f.name,f.getvalue()) for f in files])
+            st.session_state.version=st.session_state.get('version',0)+1; st.session_state.saved=True; st.rerun()
+elif page=='Менеджери':
+    st.header('Менеджери'); st.caption('Необов’язкова функція. Загальна статистика працює без менеджерів.')
     with st.form('manager'):
-        n=st.text_input('Ім’я'); submit=st.form_submit_button('Додати')
-        if submit:
-            if not n.strip() or n.strip().casefold() in [m.casefold() for m in ms]: st.error('Вкажіть унікальне ім’я')
-            else: run('INSERT INTO managers VALUES(?)',(n.strip(),)); st.rerun()
-    for m in ms:
-        with st.expander(m):
-            st.write('Зафіксовано помилок:',int(read('SELECT COUNT(*) n FROM errors_v4 WHERE manager=?',(m,)).iloc[0,0]))
-            d=read('SELECT * FROM errors_v4 WHERE manager=?',(m,)); metrics(d)
-            if not d.empty: st.dataframe(d[['day','severity','title','description']],hide_index=True)
-elif page=='Звіти / архів':
-    st.header('Звіти та архів')
-    with st.expander('＋ Створити звіт',expanded=reports.empty):
-        mode=st.radio('Період',['Пів місяця (1–15 / 16–кінець)','Місяць','14 днів','Довільний'],horizontal=True)
-        anchor=st.date_input('Дата в періоді',date.today())
-        last=calendar.monthrange(anchor.year,anchor.month)[1]
-        if mode.startswith('Пів'): a=anchor.replace(day=1 if anchor.day<=15 else 16); b=anchor.replace(day=15 if anchor.day<=15 else last)
-        elif mode=='Місяць': a=anchor.replace(day=1); b=anchor.replace(day=last)
-        elif mode=='14 днів': a=anchor; b=a+timedelta(days=13)
-        else: a=st.date_input('Від',anchor); b=st.date_input('До',anchor)
-        st.caption(f'{a:%d.%m.%Y} — {b:%d.%m.%Y}')
-        with st.form('report'):
-            title=st.text_input('Назва',value='Звіт контролю якості'); notes=st.text_area('Загальні висновки')
-            if st.form_submit_button('Створити звіт'):
-                if a>b or not title.strip(): st.error('Перевірте назву та дати')
-                else: run('INSERT INTO reports_v4(title,start,end,notes) VALUES(?,?,?,?)',(title.strip(),str(a),str(b),notes)); st.rerun()
-    r=choose_report('archive'); df=get_errors(r.id)
-    person=st.selectbox('Менеджер',['Уся команда']+sorted(set(ms)|set(df.manager)))
-    if person!='Уся команда': df=df[df.manager==person]
-    metrics(df); summary(df)
-    with st.expander('Висновки звіту'):
-        notes=st.text_area('Висновки',r.notes,key=f'notes{r.id}')
-        if st.button('Зберегти висновки'): run('UPDATE reports_v4 SET notes=? WHERE id=?',(notes,r.id)); st.rerun()
-    tabs=st.tabs([f'{labels[l]} {l} ({sum(df.severity==l)})' for l in LEVELS])
-    for tab,l in zip(tabs,LEVELS):
-        with tab:
-            for e in df[df.severity==l].itertuples():
-                with st.expander(f'{e.title} · {e.manager} · {e.day}'):
-                    with connect() as c: pics=c.execute('SELECT id,name,data FROM images_v4 WHERE error_id=? ORDER BY id',(e.id,)).fetchall()
-                    for sid,n,data in pics: st.image(data,caption=n,width=650)
-                    st.markdown('**Опис помилки**'); st.write(e.description)
-                    if e.recommendation: st.markdown('**Як потрібно було зробити**'); st.write(e.recommendation)
-                    if e.client: st.caption('CRM: '+e.client)
-                    if st.checkbox('Редагувати',key=f'edit{e.id}'):
-                        with st.form(f'editform{e.id}'):
-                            t=st.text_input('Назва',e.title); d=st.text_area('Опис',e.description); rec=st.text_area('Рекомендація',e.recommendation); sev=st.selectbox('Категорія',LEVELS,index=LEVELS.index(e.severity)); extra=st.file_uploader('Додати скріншоти',type=['png','jpg','jpeg','webp'],accept_multiple_files=True); remove=st.multiselect('Видалити скріншоти',[p[0] for p in pics],format_func=lambda x:next(p[1] for p in pics if p[0]==x))
-                            if st.form_submit_button('Зберегти зміни'):
-                                try:
-                                    if not t.strip() or not d.strip(): raise ValueError('Заповніть назву й опис')
-                                    prepared=images(extra)
-                                    with connect() as c:
-                                        c.execute('UPDATE errors_v4 SET title=?,description=?,recommendation=?,severity=? WHERE id=?',(t,d,rec,sev,e.id)); c.executemany('DELETE FROM images_v4 WHERE id=? AND error_id=?',[(x,e.id) for x in remove]); save_images(c,e.id,prepared)
-                                    st.rerun()
-                                except Exception as ex: st.error(str(ex))
-                    if st.checkbox('Підтвердити видалення помилки',key=f'confirm{e.id}') and st.button('Видалити',key=f'del{e.id}'): run('DELETE FROM errors_v4 WHERE id=?',(e.id,)); st.rerun()
-    st.download_button('Завантажити звіт зі скріншотами (ZIP)',export_zip(df,r),f'report_{r.id}.zip','application/zip')
-elif page=='Додати помилку':
-    st.header('Нова помилка'); r=choose_report('add')
-    if not ms: st.info('Додайте менеджера.'); st.stop()
-    if st.session_state.pop('saved',False): st.success('Помилку збережено')
-    with st.form('error',clear_on_submit=True):
-        a,b=st.columns(2); m=a.selectbox('Менеджер',ms); day=b.date_input('Дата',min(max(date.today(),date.fromisoformat(r.start)),date.fromisoformat(r.end)),min_value=date.fromisoformat(r.start),max_value=date.fromisoformat(r.end)); sev=st.radio('Категорія',LEVELS,format_func=lambda x:labels[x]+' '+x,horizontal=True); t=st.text_input('Назва помилки'); files=st.file_uploader('Скріншоти',type=['png','jpg','jpeg','webp'],accept_multiple_files=True); d=st.text_area('Опис помилки'); rec=st.text_area('Як потрібно було зробити (необов’язково)'); client=st.text_input('ID клієнта (необов’язково)')
-        if st.form_submit_button('Зберегти помилку',type='primary'):
-            try:
-                if not t.strip() or not d.strip(): raise ValueError('Заповніть назву й опис')
-                prepared=images(files)
-                with connect() as c:
-                    cur=c.execute('INSERT INTO errors_v4(report_id,day,manager,severity,title,description,recommendation,client) VALUES(?,?,?,?,?,?,?,?)',(r.id,str(day),m,sev,t,d,rec,client)); save_images(c,cur.lastrowid,prepared)
-                st.session_state.saved=True; st.rerun()
-            except Exception as ex: st.error(str(ex))
-elif page=='Головна':
-    st.header('Огляд звіту'); r=choose_report('home'); df=get_errors(r.id); metrics(df); st.subheader('Результати менеджерів'); summary(df); st.write(r.notes)
+        name=st.text_input('Ім’я'); add=st.form_submit_button('Додати')
+    if add:
+        if not name.strip() or name.strip().casefold() in [x.casefold() for x in ms] or name.strip()==choices[0]: st.error('Вкажіть унікальне ім’я.')
+        else: db('INSERT INTO managers(name) VALUES(?)',(name.strip(),)); st.rerun()
+    for m in ms: st.write(m, '—',len(records().query('manager == @m')),'помилок')
+elif page=='База помилок':
+    st.header('База помилок'); df=records(); q=st.text_input('Пошук за назвою файлу або помилки'); selected=st.multiselect('Категорії',levels,default=levels); df=df[df.severity.isin(selected)]
+    if q: df=df[df.title.str.contains(q,case=False,regex=False)|df.filename.str.contains(q,case=False,regex=False)]
+    listing(df)
 else:
-    st.header('Порівняння звітів'); df=read('SELECT * FROM errors_v4'); person=st.selectbox('Менеджер',['Уся команда']+ms)
-    if person!='Уся команда': df=df[df.manager==person]
-    rows=[]
-    for r in reports.sort_values(['start','id']).itertuples():
-        subset=df[df.report_id==r.id]; rows.append({'Період':f'{r.start} — {r.end} (#{r.id})',**{l:int(sum(subset.severity==l)) for l in LEVELS}})
-    if rows:
-        table=pd.DataFrame(rows).set_index('Період'); st.bar_chart(table,stack=False); st.dataframe(table.assign(Всього=table.sum(axis=1))); st.caption('Порівнюються кількості зафіксованих помилок, а не рівень якості. Періоди можуть перетинатися.')
-    else: st.info('Створіть перший звіт.')
+    st.header(page); a,b=period(); df=records(a,b); who=st.selectbox('Показати',['Уся команда','Без прив’язки']+ms)
+    if who=='Без прив’язки': df=df[df.manager.isna()]
+    elif who!='Уся команда': df=df[df.manager==who]
+    st.caption(f'{a:%d.%m.%Y} — {b:%d.%m.%Y}'); stats(df)
+    prev=records(a-(b-a)-timedelta(days=1),a-timedelta(days=1))
+    if who=='Без прив’язки': prev=prev[prev.manager.isna()]
+    elif who!='Уся команда': prev=prev[prev.manager==who]
+    st.subheader('Порівняння з попереднім рівним періодом'); st.dataframe(pd.DataFrame({'Попередній':prev.severity.value_counts(),'Поточний':df.severity.value_counts()}).reindex(levels).fillna(0).astype(int).assign(Зміна=lambda x:x['Поточний']-x['Попередній']))
+    if page=='Звітність':
+        listing(df,False)
+        if st.button('Підготувати ZIP звіту'):
+            buf=io.BytesIO()
+            with zipfile.ZipFile(buf,'w',zipfile.ZIP_DEFLATED) as z:
+                export=df.copy()
+                for col in ['title','manager','filename']:
+                    export[col]=export[col].map(lambda x:"'"+x if isinstance(x,str) and x.lstrip().startswith(('=','+','-','@')) else x)
+                z.writestr('report.csv',export.to_csv(index=False).encode('utf-8-sig'))
+                for r in df.itertuples(): z.writestr(f'{r.severity}/{r.id}_{os.path.basename(r.filename).replace(chr(92),"_")}',blob(r.id))
+            st.download_button('Завантажити звіт',buf.getvalue(),f'report_{a}_{b}.zip','application/zip')
