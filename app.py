@@ -26,7 +26,7 @@ st.title("LANA & LONA")
 st.caption("SALES QUALITY CONTROL • Управлінська звітність")
 if st.sidebar.button("Вийти"):
     st.session_state.clear(); st.rerun()
-page=st.sidebar.radio("Розділи",["Управлінський контроль","Аналітика","Менеджери"])
+page=st.sidebar.radio("Розділи",["Управлінський контроль","Аналітика","Менеджери","Налаштування"])
 people=rows("SELECT * FROM qc_people ORDER BY name")
 names={p["id"]:p["name"] for p in people}
 active=[p["id"] for p in people if p["active"]]
@@ -44,6 +44,38 @@ def card(e):
             st.markdown("**Помилка №"+str(e["id"])+" · "+e["severity"]+"**")
             st.write(e["description"])
             if e["person"]: st.caption(person_label(e["person"]))
+if page=="Налаштування":
+    st.header("Налаштування")
+    st.subheader("Резервна копія")
+    st.download_button("Завантажити базу даних",backup_bytes(path),file_name=f"quality-backup-{date.today()}.db",mime="application/octet-stream")
+    st.caption("На Streamlit Cloud локальна база може втрачатися після перезапуску. Для постійного зберігання потрібен постійний диск або зовнішня база.")
+    rr=rows("SELECT * FROM qc_reports ORDER BY start DESC")
+    st.subheader("Видалення звітів")
+    if not rr:
+        st.info("Звітів немає")
+    else:
+        options={r["id"]:report_label(r) for r in rr}
+        selected=st.selectbox("Звіт для видалення",list(options),format_func=lambda x:options[x])
+        with st.form("delete_report"):
+            confirm=st.checkbox("Підтверджую видалення вибраного звіту")
+            if st.form_submit_button("Видалити звіт"):
+                if confirm:
+                    delete_reports(path,selected)
+                    for k in list(st.session_state):
+                        if k!="authenticated": del st.session_state[k]
+                    st.rerun()
+                else: st.error("Потрібне підтвердження")
+        st.warning("Очищення всіх звітів видалить також чергу, скріншоти та PDF. Менеджери залишаться.")
+        with st.form("delete_all"):
+            confirm=st.text_input("Для підтвердження введіть ВИДАЛИТИ")
+            if st.form_submit_button("Очистити всі звіти"):
+                if confirm.strip()=="ВИДАЛИТИ":
+                    delete_reports(path)
+                    for k in list(st.session_state):
+                        if k!="authenticated": del st.session_state[k]
+                    st.rerun()
+                else: st.error("Потрібне підтвердження")
+    st.stop()
 if page=="Менеджери":
     st.header("Менеджери")
     with st.form("newperson"):
