@@ -1,6 +1,7 @@
 import sqlite3, re, hashlib
 import fitz
 
+PENDING = "Не розподілено"
 LEVELS = ["Важкі", "Середні", "Незначні"]
 
 def connect(path):
@@ -22,26 +23,44 @@ def init(path):
         """)
 
 def parse_pdf(raw):
-    result=[]; current=None; expected=1; warnings=[]
+    result=[]; current=None; warnings=[]; closed=False; last_marker=None
+    def new():
+        nonlocal current, closed
+        current={"number":len(result)+1,"description":"","images":[],"pages":[]}
+        result.append(current); closed=False
     with fitz.open(stream=raw,filetype="pdf") as doc:
         if len(doc)>150: raise ValueError("Максимум 150 сторінок")
         for page in doc:
-            blocks=page.get_text("dict",sort=True)["blocks"]
-            for b in blocks:
-                if b["type"]==1:
-                    if current is not None: current["images"].append(b["image"])
-                    else: warnings.append("Зображення перед першим номером")
-                    continue
-                for line in b.get("lines",[]):
-                    s="".join(x["text"] for x in line["spans"]).strip()
-                    m=re.fullmatch(r"(?:Помилка\s*№?\s*)?(\d{1,3})[.)]?",s,re.I)
-                    if m and int(m.group(1))==expected:
-                        current={"number":expected,"description":"","images":[]}; result.append(current); expected+=1
-                    elif s and current is not None:
-                        current["description"]+=s+"\n"
-                    elif s: warnings.append("Текст перед першим номером: "+s[:80])
-    if not result: raise ValueError("Не знайдено номер 1. Номери мають бути окремими текстовими рядками.")
-    return result,list(dict.fromkeys(warnings))
+            events=[]
+            for info in page.get_image_info():
+                rect=fitz.Rect(info["bbox"]) & page.rect
+                if rect.width>=35 and rect.height>=35: events.append((rect.y0,0,rect))
+            for block in page.get_text("dict",flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)["blocks"]:
+                for line in block.get("lines",[]):
+                    text="".join(x["text"] for x in line["spans"]).strip().replace("ĸ","к")
+                    if text: events.append((line["bbox"][1],1,text))
+            for _,kind,value in sorted(events,key=lambda e:(e[0],e[1])):
+                if kind==0:
+                    if current is None or closed: new()
+                    pix=page.get_pixmap(matrix=fitz.Matrix(2,2),clip=value,alpha=False)
+                    current["images"].append(pix.tobytes("png"))
+                    current["pages"].append(page.number+1)
+                else:
+                    marker=re.fullmatch(r"(?:Помилка\s*№?\s*)?(\d{1,3})[.)]?",value,re.I)
+                    if marker:
+                        n=int(marker.group(1))
+                        if n==last_marker: warnings.append(f"Повтор номера {n}: перевірте межі карток")
+                        last_marker=n
+                        if current and current["images"]: closed=True
+                    else:
+                        if current is None: new()
+                        current["description"]+=value+"\n"
+                        closed=True
+    result=[x for x in result if x["images"] or x["description"].strip()]
+    for i,x in enumerate(result,1): x["number"]=i
+    if not result: raise ValueError("Не знайдено скріншотів або тексту")
+    warnings.append("Без номерів скріншоти до наступного опису об’єднуються автоматично. Перевірте межі карток перед збереженням.")
+    return result,warnings
 
 def save_batch(path,report,items,raw=None,filename=None):
     with connect(path) as c:
@@ -49,6 +68,6 @@ def save_batch(path,report,items,raw=None,filename=None):
         if raw is not None:
             source=c.execute("INSERT INTO qc_imports(report,digest,filename,pdf) VALUES(?,?,?,?)",(report,hashlib.sha256(raw).hexdigest(),filename,raw)).lastrowid
         for item in items:
-            if item["severity"] not in LEVELS: raise ValueError("Розподіліть усі картки")
+            if item["severity"] not in LEVELS+[PENDING]: raise ValueError("Розподіліть усі картки")
             eid=c.execute("INSERT INTO qc_errors(report,severity,description,person,source) VALUES(?,?,?,?,?)",(report,item["severity"],item["description"],item.get("person"),source)).lastrowid
             c.executemany("INSERT INTO qc_images(error,data) VALUES(?,?)",[(eid,x) for x in item["images"]])
