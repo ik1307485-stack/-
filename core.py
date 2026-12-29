@@ -71,3 +71,23 @@ def save_batch(path,report,items,raw=None,filename=None):
             if item["severity"] not in LEVELS+[PENDING]: raise ValueError("Розподіліть усі картки")
             eid=c.execute("INSERT INTO qc_errors(report,severity,description,person,source) VALUES(?,?,?,?,?)",(report,item["severity"],item["description"],item.get("person"),source)).lastrowid
             c.executemany("INSERT INTO qc_images(error,data) VALUES(?,?)",[(eid,x) for x in item["images"]])
+
+
+def delete_reports(path, report=None):
+    with connect(path) as c:
+        c.execute("BEGIN IMMEDIATE")
+        where = " WHERE report=?" if report is not None else ""
+        args = (report,) if report is not None else ()
+        c.execute("DELETE FROM qc_errors"+where,args)
+        c.execute("DELETE FROM qc_imports"+where,args)
+        c.execute("DELETE FROM qc_reports"+(" WHERE id=?" if report is not None else ""),args)
+
+def backup_bytes(path):
+    import tempfile
+    from pathlib import Path
+    with tempfile.TemporaryDirectory() as d:
+        target=Path(d)/"backup.db"
+        from contextlib import closing
+        with closing(connect(path)) as src, closing(sqlite3.connect(target)) as dst:
+            src.backup(dst)
+        return target.read_bytes()
