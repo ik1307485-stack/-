@@ -81,52 +81,59 @@ lookup={r["id"]:r for r in reports}
 rid=st.selectbox("Звіт",list(lookup),format_func=lambda x:report_label(lookup[x]),key="report_choice" if page=="Управлінський контроль" else "analytics_report")
 errors=rows("SELECT * FROM qc_errors WHERE report=? ORDER BY id",(rid,))
 if page=="Управлінський контроль":
-    st.caption(f"Збережено помилок: {len(errors)}")
-    tab,one,edit=st.tabs(["Імпорт PDF","Одна помилка","Збережені помилки"])
+    pending=[e for e in errors if e["severity"]==PENDING]
+    st.caption(f"Нерозподілені: {len(pending)} · У звіті: {len(errors)-len(pending)}")
+    tab,one,queue,edit=st.tabs(["Імпорт PDF","Скріншоти + опис","Розподіл помилок","Збережені помилки"])
     with tab:
         version=st.session_state.get("upload_version",0)
-        f=st.file_uploader("PDF: номери 1, 2, 3… окремими рядками",type=["pdf"],key=f"pdf{rid}_{version}")
+        f=st.file_uploader("PDF",type=["pdf"],key=f"pdf{rid}_{version}")
         if f:
-            raw=f.getvalue(); digest=hashlib.sha256(raw).hexdigest(); token=f"{rid}_{digest}"
-            if rows("SELECT id FROM qc_imports WHERE report=? AND digest=?",(rid,digest)): st.warning("Цей PDF уже додано до звіту")
+            raw=f.getvalue(); digest=hashlib.sha256(raw).hexdigest()
+            if rows("SELECT id FROM qc_imports WHERE report=? AND digest=?",(rid,digest)): st.warning("Цей PDF уже додано")
             else:
-                if st.button("Розпізнати PDF",key="parse"+token):
-                    try: st.session_state["draft"+token]=parse_pdf(raw)
+                mode=st.radio("Режим PDF",["Кілька помилок","Одна помилка — весь PDF"],key=f"mode{rid}")
+                if st.button("Додати PDF до черги"):
+                    try:
+                        items,warnings=parse_pdf(raw)
+                        if mode.startswith("Одна"):
+                            items=[dict(description="\n".join(x["description"] for x in items),images=[im for x in items for im in x["images"]])]
+                        for x in items: x["severity"]=PENDING
+                        save_batch(path,rid,items,raw,f.name)
+                        st.session_state["upload_version"]=version+1
+                        st.session_state["notice"]=f"Додано до черги: {len(items)}. Перевірте групування."
+                        st.rerun()
                     except Exception as ex: st.error(str(ex))
-                if "draft"+token in st.session_state:
-                    items,warnings=st.session_state["draft"+token]
-                    st.write(f"Знайдено карток: {len(items)}")
-                    for w in warnings: st.warning(w)
-                    for i,item in enumerate(items):
-                        k=f"{token}_{i}"
-                        with st.container(border=True):
-                            st.markdown(f"**Помилка {item['number']}**")
-                            a,b=st.columns(2)
-                            for im in item["images"]: a.image(im,width=220)
-                            item["description"]=b.text_area("Опис",item["description"],key="desc"+k)
-                            item["severity"]=b.radio("Категорія",["Не розподілено"]+LEVELS,horizontal=True,key="sev"+k)
-                    count=sum(x["severity"] in LEVELS for x in items)
-                    st.progress(count/len(items),text=f"Розподілено {count} із {len(items)}")
-                    for col,level in zip(st.columns(3),LEVELS):
-                        with col:
-                            st.subheader(level)
-                            for x in items:
-                                if x["severity"]==level: st.write(f"№{x['number']} · {x['description'][:100]}")
-                    if st.button("Зберегти звіт",type="primary",disabled=count!=len(items)):
-                        try:
-                            save_batch(path,rid,items,raw,f.name)
-                            del st.session_state["draft"+token]; st.session_state["upload_version"]=version+1; st.rerun()
-                        except sqlite3.IntegrityError: st.error("Документ уже збережено")
     with one:
         with st.form("single"+str(rid),clear_on_submit=True):
+            images=st.file_uploader("Скріншоти однієї помилки",type=["png","jpg","jpeg","webp"],accept_multiple_files=True)
             desc=st.text_area("Опис помилки")
-            sev=st.radio("Категорія",LEVELS,horizontal=True)
             person=st.selectbox("Менеджер (необов’язково)",[None]+active,format_func=person_label)
-            images=st.file_uploader("Скріншоти",type=["png","jpg","jpeg","webp"],accept_multiple_files=True)
-            if st.form_submit_button("Додати помилку"):
+            if st.form_submit_button("Додати до черги"):
                 if not desc.strip() and not images: st.error("Додайте опис або скріншот")
                 else:
-                    save_batch(path,rid,[dict(description=desc,severity=sev,person=person,images=[x.getvalue() for x in images])]); st.rerun()
+                    save_batch(path,rid,[dict(description=desc,severity=PENDING,person=person,images=[x.getvalue() for x in images])]); st.rerun()
+    if st.session_state.get("notice"): st.success(st.session_state.pop("notice"))
+    with queue:
+        st.subheader(f"Черга: {len(pending)}")
+        choices={}; descriptions={}
+        for e in pending:
+            with st.container(border=True):
+                card(e)
+                descriptions[e["id"]]=st.text_area("Редагувати опис",e["description"],key=f"qd{e['id']}")
+                choices[e["id"]]=st.radio("Категорія",[PENDING]+LEVELS,horizontal=True,key=f"qs{e['id']}")
+                if st.button("Видалити чернетку",key=f"qr{e['id']}"):
+                    write("DELETE FROM qc_errors WHERE id=? AND severity=?",(e["id"],PENDING)); st.rerun()
+        for col,level in zip(st.columns(3),LEVELS):
+            with col:
+                st.subheader(level)
+                for eid,sev in choices.items():
+                    if sev==level: st.write(f"№{eid} · {descriptions[eid][:100]}")
+        if st.button("Зберегти розподіл",type="primary",disabled=not any(x in LEVELS for x in choices.values())):
+            with connect(path) as c:
+                for eid,sev in choices.items():
+                    c.execute("UPDATE qc_errors SET severity=?,description=? WHERE id=? AND report=? AND severity=?",(sev,descriptions[eid],eid,rid,PENDING))
+            st.rerun()
+    errors=[e for e in errors if e["severity"] in LEVELS]
     with edit:
         for e in errors:
             with st.expander(f"№{e['id']} · {e['severity']} · {e['description'][:60]}"):
@@ -142,6 +149,7 @@ if page=="Управлінський контроль":
                 if st.checkbox("Підтвердити видалення",key="confirm"+str(e["id"])) and st.button("Видалити",key="delete"+str(e["id"])):
                     write("DELETE FROM qc_errors WHERE id=?",(e["id"],)); st.rerun()
 else:
+    errors=[e for e in errors if e["severity"] in LEVELS]
     st.header("Аналітика")
     labels=["Усі"]+LEVELS
     counts=[len(errors)]+[sum(e["severity"]==l for e in errors) for l in LEVELS]
@@ -162,6 +170,6 @@ else:
                 st.write(" · ".join(f"{l}: {sum(e['severity']==l for e in subset)}" for l in LEVELS))
                 for e in subset: card(e)
     st.subheader("Порівняння періодів")
-    data=rows("SELECT r.start || ' — ' || r.end AS period,e.severity,COUNT(e.id) AS n FROM qc_reports r LEFT JOIN qc_errors e ON e.report=r.id GROUP BY r.id,e.severity ORDER BY r.start")
+    data=rows("SELECT r.start || ' — ' || r.end AS period,e.severity,COUNT(e.id) AS n FROM qc_reports r LEFT JOIN qc_errors e ON e.report=r.id AND e.severity != 'Не розподілено' GROUP BY r.id,e.severity ORDER BY r.start")
     if any(x["n"] for x in data):
         st.bar_chart(pd.DataFrame(data).pivot_table(index="period",columns="severity",values="n",fill_value=0))
